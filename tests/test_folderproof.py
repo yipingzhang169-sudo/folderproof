@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from folderproof.core import compare, create_manifest, duplicates, load_manifest, scan, ScanError
+from folderproof.core import _digest, compare, create_manifest, duplicates, load_manifest, scan, ScanError
 
 
 class FolderProofTests(unittest.TestCase):
@@ -38,6 +40,29 @@ class FolderProofTests(unittest.TestCase):
         content = b"a" * (1024 * 1024 + 137)
         self.put("big", content)
         self.assertEqual(scan(self.root)["files"]["big"]["sha256"], hashlib.sha256(content).hexdigest())
+
+    def test_windows_path_and_handle_metadata_can_differ(self):
+        path = self.put("data", b"contents")
+        real = path.lstat()
+        alternate = SimpleNamespace(
+            st_mode=real.st_mode, st_dev=real.st_dev + 1, st_ino=real.st_ino,
+            st_size=real.st_size, st_mtime_ns=real.st_mtime_ns,
+            st_ctime_ns=real.st_ctime_ns + 1,
+        )
+        with patch("folderproof.core.os.name", "nt"), patch.object(type(path), "lstat", return_value=alternate):
+            self.assertEqual(_digest(path, alternate)["sha256"], hashlib.sha256(b"contents").hexdigest())
+
+    def test_windows_detects_path_metadata_change(self):
+        path = self.put("data", b"contents")
+        initial = path.lstat()
+        latest = SimpleNamespace(
+            st_mode=initial.st_mode, st_dev=initial.st_dev, st_ino=initial.st_ino,
+            st_size=initial.st_size, st_mtime_ns=initial.st_mtime_ns + 1,
+            st_ctime_ns=initial.st_ctime_ns,
+        )
+        with patch("folderproof.core.os.name", "nt"), patch.object(type(path), "lstat", return_value=latest):
+            with self.assertRaises(ScanError):
+                _digest(path, initial)
 
     def test_empty_root(self):
         self.assertEqual(scan(self.root)["files"], {})

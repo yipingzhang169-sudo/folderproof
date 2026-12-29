@@ -31,7 +31,12 @@ def _digest(path, info):
     count = 0
     with path.open("rb") as stream:
         initial = os.fstat(stream.fileno())
-        if not stat.S_ISREG(initial.st_mode) or _stamp(initial) != _stamp(info):
+        # Windows path stat and open-handle fstat can expose different metadata
+        # (e.g. creation/change times). Compare each source with itself, and
+        # compare content size across the two sources. On POSIX the full
+        # path-to-handle identity check is also reliable.
+        if (not stat.S_ISREG(initial.st_mode) or initial.st_size != info.st_size
+                or (os.name != "nt" and _stamp(initial) != _stamp(info))):
             raise ScanError(f"File changed before reading: {path}")
         while True:
             block = stream.read(CHUNK_SIZE)
@@ -42,7 +47,9 @@ def _digest(path, info):
         final = os.fstat(stream.fileno())
     latest = path.lstat()
     if (_is_link(latest) or _stamp(initial) != _stamp(final)
-            or _stamp(final) != _stamp(latest) or count != final.st_size):
+            or _stamp(info) != _stamp(latest) or count != final.st_size
+            or count != latest.st_size
+            or (os.name != "nt" and _stamp(final) != _stamp(latest))):
         raise ScanError(f"File changed while reading: {path}")
     return {"size": count, "sha256": digest.hexdigest()}
 
